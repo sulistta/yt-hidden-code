@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns:yt="http://www.youtube.com/xml/schemas/2015" xmlns="http://www.w3.org/2005/Atom">
+  <title>YouTube video feed</title>
+  <entry>
+    <id>yt:video:abc123XYZ09</id>
+    <yt:videoId>abc123XYZ09</yt:videoId>
+    <title>Fixture Video</title>
+    <link rel="alternate" href="https://www.youtube.com/watch?v=abc123XYZ09" />
+    <published>2026-03-31T20:00:00+00:00</published>
+    <updated>2026-03-31T20:00:00+00:00</updated>
+  </entry>
+</feed>

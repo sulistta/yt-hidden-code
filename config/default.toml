@@ -1,0 +1,88 @@
+[service]
+poll_interval_seconds = 120
+job_batch_size = 8
+lease_seconds = 600
+retry_base_seconds = 5
+retry_max_seconds = 600
+worker_idle_seconds = 10
+auto_migrate = true
+
+[database]
+path = "data/yt_hidden_code_watcher.db"
+
+[logging]
+level = "info"
+json = true
+
+[ingest]
+request_timeout_seconds = 20
+download_timeout_seconds = 1800
+youtube_feed_base = "https://www.youtube.com/feeds/videos.xml"
+user_agent = "yt-hidden-code-watcher/0.1.0"
+
+[pipeline]
+temp_dir = "tmp/jobs"
+keep_temp = false
+ffmpeg_bin = "ffmpeg"
+ffprobe_bin = "ffprobe"
+command_timeout_seconds = 300
+scale_width = 1280
+scene_detection_enabled = true
+scene_threshold = 0.08
+dense_window_seconds = 4
+dense_window_fps = 4.0
+suspicious_window_merge_seconds = 3
+max_dense_windows = 8
+baseline_fps_short = 1.0
+baseline_fps_medium = 0.5
+baseline_fps_long = 0.2
+short_video_minutes = 10
+medium_video_minutes = 60
+
+[ocr]
+model_dir = "models/ocrs"
+detection_model_name = "text-detection.rten"
+recognition_model_name = "text-recognition.rten"
+detection_model_url = "https://ocrs-models.s3-accelerate.amazonaws.com/text-detection.rten"
+recognition_model_url = "https://ocrs-models.s3-accelerate.amazonaws.com/text-recognition.rten"
+max_variant_dimension = 1600
+min_mean_confidence = 35.0
+suspicious_score = 50.0
+detection_score = 70.0
+notify_score = 80.0
+noise_words = ["SUBSCRIBE", "LIVE", "SHORTS", "CHAT", "LIKE", "FOLLOW", "COMMENT"]
+
+[[ocr.formats]]
+id = "generic_alnum_8_16"
+regex = "^[A-Z0-9]{8,16}$"
+min_len = 8
+max_len = 16
+min_score_to_alert = 80.0
+allow_ambiguous_replacements = true
+strip_separators_for_dedupe = true
+
+[[ocr.formats]]
+id = "segmented_code"
+regex = "^[A-Z0-9]{4}-[A-Z0-9]{4}(-[A-Z0-9]{4})?$"
+min_len = 9
+max_len = 14
+min_score_to_alert = 80.0
+allow_ambiguous_replacements = true
+strip_separators_for_dedupe = true
+
+[discord]
+enabled = false
+webhook_url = ""
+username = "YT Hidden Code Watcher"
+mention = ""
+min_confidence = 80.0
+max_retries = 4
+base_retry_seconds = 1
+max_retry_seconds = 60
+request_timeout_seconds = 15
+
+[[channels]]
+label = "Example Channel"
+channel_id = "UC_x5XG1OV2P6uZZ5FSM9Ttw"
+poll_interval_seconds = 300
+active = false

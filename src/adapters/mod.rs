@@ -1,6 +1,7 @@
 pub mod discord;
 pub mod ocr;
 pub mod storage;
+pub mod tools;
 pub mod video;
 pub mod youtube;
 

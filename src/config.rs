@@ -14,6 +14,7 @@ pub struct AppConfig {
     pub service: ServiceConfig,
     pub database: DatabaseConfig,
     pub logging: LoggingConfig,
+    pub tools: ToolsConfig,
     pub ingest: IngestConfig,
     pub pipeline: PipelineConfig,
     pub ocr: OcrConfig,
@@ -44,6 +45,16 @@ pub struct DatabaseConfig {
 pub struct LoggingConfig {
     pub level: String,
     pub json: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default)]
+pub struct ToolsConfig {
+    pub prefer_local_ytdlp: bool,
+    pub ytdlp_path: PathBuf,
+    pub ytdlp_url: String,
+    pub ytdlp_js_runtime: String,
+    pub ytdlp_cookies_path: PathBuf,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -136,6 +147,7 @@ impl Default for AppConfig {
             service: ServiceConfig::default(),
             database: DatabaseConfig::default(),
             logging: LoggingConfig::default(),
+            tools: ToolsConfig::default(),
             ingest: IngestConfig::default(),
             pipeline: PipelineConfig::default(),
             ocr: OcrConfig::default(),
@@ -172,6 +184,19 @@ impl Default for LoggingConfig {
         Self {
             level: "info".to_string(),
             json: true,
+        }
+    }
+}
+
+impl Default for ToolsConfig {
+    fn default() -> Self {
+        Self {
+            prefer_local_ytdlp: true,
+            ytdlp_path: PathBuf::from("tools/bin/yt-dlp"),
+            ytdlp_url: "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp"
+                .to_string(),
+            ytdlp_js_runtime: String::new(),
+            ytdlp_cookies_path: PathBuf::from("cookies.txt"),
         }
     }
 }
@@ -250,6 +275,15 @@ impl Default for OcrConfig {
                     regex: "^[A-Z0-9]{4}-[A-Z0-9]{4}(-[A-Z0-9]{4})?$".to_string(),
                     min_len: 9,
                     max_len: 14,
+                    min_score_to_alert: 80.0,
+                    allow_ambiguous_replacements: true,
+                    strip_separators_for_dedupe: true,
+                },
+                CodeFormatConfig {
+                    id: "segmented_code_5x4".to_string(),
+                    regex: "^[A-Z0-9]{5}(?:-[A-Z0-9]{5}){3}$".to_string(),
+                    min_len: 23,
+                    max_len: 23,
                     min_score_to_alert: 80.0,
                     allow_ambiguous_replacements: true,
                     strip_separators_for_dedupe: true,
@@ -366,6 +400,12 @@ impl AppConfig {
             }
         }
 
+        if self.tools.ytdlp_url.trim().is_empty() {
+            return Err(AppError::InvalidConfig(
+                "tools.ytdlp_url must not be empty".to_string(),
+            ));
+        }
+
         Ok(())
     }
 }
@@ -396,5 +436,19 @@ impl OcrConfig {
 
     pub fn recognition_model_path(&self) -> PathBuf {
         self.model_dir.join(&self.recognition_model_name)
+    }
+}
+
+impl ToolsConfig {
+    pub fn ytdlp_exists(&self) -> bool {
+        self.ytdlp_path.exists()
+    }
+
+    pub fn ytdlp_cookies(&self) -> Option<&Path> {
+        if self.ytdlp_cookies_path.as_os_str().is_empty() {
+            return None;
+        }
+
+        Some(self.ytdlp_cookies_path.as_path())
     }
 }

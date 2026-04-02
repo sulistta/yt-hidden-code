@@ -36,6 +36,10 @@ enum Commands {
         #[command(subcommand)]
         command: ModelsCommand,
     },
+    Tools {
+        #[command(subcommand)]
+        command: ToolsCommand,
+    },
     Doctor,
 }
 
@@ -65,10 +69,18 @@ enum DbCommand {
 #[derive(Debug, Subcommand)]
 enum VideoCommand {
     Process { video_id: i64 },
+    ProcessUrl { url: String },
+    Status { video_id: i64 },
+    StatusUrl { url: String },
 }
 
 #[derive(Debug, Subcommand)]
 enum ModelsCommand {
+    Fetch,
+}
+
+#[derive(Debug, Subcommand)]
+enum ToolsCommand {
     Fetch,
 }
 
@@ -95,9 +107,21 @@ pub async fn run() -> Result<()> {
         Commands::Video {
             command: VideoCommand::Process { video_id },
         } => app.process_video_immediately(video_id).await,
+        Commands::Video {
+            command: VideoCommand::ProcessUrl { url },
+        } => app.process_video_url(&url).await,
+        Commands::Video {
+            command: VideoCommand::Status { video_id },
+        } => app.print_video_status(video_id).await,
+        Commands::Video {
+            command: VideoCommand::StatusUrl { url },
+        } => app.print_video_status_url(&url).await,
         Commands::Models {
             command: ModelsCommand::Fetch,
         } => app.fetch_models().await,
+        Commands::Tools {
+            command: ToolsCommand::Fetch,
+        } => app.fetch_tools().await,
         Commands::Doctor => app.doctor().await,
     }
 }

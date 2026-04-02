@@ -81,6 +81,36 @@ pub struct NotificationRecord {
     pub sent_at: Option<String>,
 }
 
+#[derive(Debug, Clone, FromRow)]
+pub struct VideoStatusSummary {
+    pub video_id: i64,
+    pub external_id: String,
+    pub url: String,
+    pub title: String,
+    pub duration_seconds: Option<i64>,
+    pub processing_state: Option<String>,
+    pub processing_stage: Option<String>,
+    pub started_at: Option<String>,
+    pub completed_at: Option<String>,
+    pub last_processed_at: Option<String>,
+    pub video_error_message: Option<String>,
+    pub processing_error_message: Option<String>,
+    pub frame_candidate_count: i64,
+    pub ocr_observation_count: i64,
+    pub detected_code_count: i64,
+    pub notification_count: i64,
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct DetectedCodeSummary {
+    pub id: i64,
+    pub normalized_code: String,
+    pub confidence_score: f64,
+    pub status: String,
+    pub first_seen_ms: i64,
+    pub last_seen_ms: i64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiscoveredVideo {
     pub external_id: String,

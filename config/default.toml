@@ -14,6 +14,13 @@ path = "data/yt_hidden_code_watcher.db"
 level = "info"
 json = true
 
+[tools]
+prefer_local_ytdlp = true
+ytdlp_path = "tools/bin/yt-dlp"
+ytdlp_url = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp"
+ytdlp_js_runtime = ""
+ytdlp_cookies_path = "cookies.txt"
+
 [ingest]
 request_timeout_seconds = 20
 download_timeout_seconds = 1800
@@ -66,6 +73,15 @@ id = "segmented_code"
 regex = "^[A-Z0-9]{4}-[A-Z0-9]{4}(-[A-Z0-9]{4})?$"
 min_len = 9
 max_len = 14
+min_score_to_alert = 80.0
+allow_ambiguous_replacements = true
+strip_separators_for_dedupe = true
+
+[[ocr.formats]]
+id = "segmented_code_5x4"
+regex = "^[A-Z0-9]{5}(?:-[A-Z0-9]{5}){3}$"
+min_len = 23
+max_len = 23
 min_score_to_alert = 80.0
 allow_ambiguous_replacements = true
 strip_separators_for_dedupe = true

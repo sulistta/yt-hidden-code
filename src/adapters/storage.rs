@@ -11,7 +11,10 @@ use sqlx::{
 use crate::{
     Result,
     config::{ChannelConfig, DatabaseConfig},
-    domain::{ChannelRecord, DiscoveredVideo, JobRecord, NotificationRecord, VideoRecord},
+    domain::{
+        ChannelRecord, DetectedCodeSummary, DiscoveredVideo, JobRecord, NotificationRecord,
+        VideoRecord, VideoStatusSummary,
+    },
     error::AppError,
 };
 
@@ -123,6 +126,35 @@ impl SqliteStore {
         .fetch_all(&self.pool)
         .await?;
         Ok(rows)
+    }
+
+    pub async fn ensure_manual_channel(&self, label: &str) -> Result<ChannelRecord> {
+        let now = now_rfc3339();
+        sqlx::query(
+            r#"
+            INSERT INTO channels (
+                source_kind,
+                external_id,
+                label,
+                feed_url,
+                active,
+                poll_interval_seconds,
+                created_at,
+                updated_at
+            )
+            VALUES ('manual_url', 'manual_url', ?, NULL, 0, 0, ?, ?)
+            ON CONFLICT(source_kind, external_id) DO UPDATE SET
+                label = excluded.label,
+                updated_at = excluded.updated_at
+            "#,
+        )
+        .bind(label)
+        .bind(&now)
+        .bind(&now)
+        .execute(&self.pool)
+        .await?;
+
+        self.get_channel_by_source("manual_url", "manual_url").await
     }
 
     pub async fn mark_channel_poll_start(&self, channel_id: i64) -> Result<()> {
@@ -321,6 +353,12 @@ impl SqliteStore {
         .bind(video_id)
         .execute(&self.pool)
         .await?;
+
+        sqlx::query("UPDATE videos SET last_error_message = NULL, updated_at = ? WHERE id = ?")
+            .bind(&now)
+            .bind(video_id)
+            .execute(&self.pool)
+            .await?;
         Ok(())
     }
 
@@ -359,7 +397,9 @@ impl SqliteStore {
         .execute(&self.pool)
         .await?;
 
-        sqlx::query("UPDATE videos SET last_processed_at = ?, updated_at = ? WHERE id = ?")
+        sqlx::query(
+            "UPDATE videos SET last_processed_at = ?, last_error_message = NULL, updated_at = ? WHERE id = ?",
+        )
             .bind(&now)
             .bind(&now)
             .bind(video_id)
@@ -477,6 +517,13 @@ impl SqliteStore {
         .bind(video_id)
         .execute(&self.pool)
         .await?;
+
+        sqlx::query("UPDATE videos SET last_error_message = ?, updated_at = ? WHERE id = ?")
+            .bind(error)
+            .bind(&now)
+            .bind(video_id)
+            .execute(&self.pool)
+            .await?;
         Ok(())
     }
 
@@ -742,6 +789,169 @@ impl SqliteStore {
             .fetch_optional(&self.pool)
             .await?
             .ok_or_else(|| AppError::NotFound(format!("channel `{channel_id}`")))
+    }
+
+    pub async fn get_channel_by_source(
+        &self,
+        source_kind: &str,
+        external_id: &str,
+    ) -> Result<ChannelRecord> {
+        sqlx::query_as::<_, ChannelRecord>(
+            "SELECT * FROM channels WHERE source_kind = ? AND external_id = ?",
+        )
+        .bind(source_kind)
+        .bind(external_id)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or_else(|| AppError::NotFound(format!("channel `{source_kind}:{external_id}`")))
+    }
+
+    pub async fn get_video_status_summary(&self, video_id: i64) -> Result<VideoStatusSummary> {
+        sqlx::query_as::<_, VideoStatusSummary>(
+            r#"
+            SELECT
+                v.id AS video_id,
+                v.external_id,
+                v.url,
+                v.title,
+                v.duration_seconds,
+                s.state AS processing_state,
+                s.stage AS processing_stage,
+                s.started_at,
+                s.completed_at,
+                v.last_processed_at,
+                v.last_error_message AS video_error_message,
+                s.last_error_message AS processing_error_message,
+                COALESCE(fc.frame_candidate_count, 0) AS frame_candidate_count,
+                COALESCE(oo.ocr_observation_count, 0) AS ocr_observation_count,
+                COALESCE(dc.detected_code_count, 0) AS detected_code_count,
+                COALESCE(nn.notification_count, 0) AS notification_count
+            FROM videos v
+            LEFT JOIN video_processing_state s
+                ON s.video_id = v.id
+            LEFT JOIN (
+                SELECT video_id, COUNT(*) AS frame_candidate_count
+                FROM frame_candidates
+                GROUP BY video_id
+            ) fc
+                ON fc.video_id = v.id
+            LEFT JOIN (
+                SELECT fc.video_id, COUNT(*) AS ocr_observation_count
+                FROM ocr_observations o
+                INNER JOIN frame_candidates fc ON fc.id = o.candidate_id
+                GROUP BY fc.video_id
+            ) oo
+                ON oo.video_id = v.id
+            LEFT JOIN (
+                SELECT video_id, COUNT(*) AS detected_code_count
+                FROM detected_codes
+                GROUP BY video_id
+            ) dc
+                ON dc.video_id = v.id
+            LEFT JOIN (
+                SELECT d.video_id, COUNT(*) AS notification_count
+                FROM notifications n
+                INNER JOIN detected_codes d ON d.id = n.detected_code_id
+                GROUP BY d.video_id
+            ) nn
+                ON nn.video_id = v.id
+            WHERE v.id = ?
+            "#,
+        )
+        .bind(video_id)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or_else(|| AppError::NotFound(format!("video `{video_id}`")))
+    }
+
+    pub async fn get_latest_video_status_by_external_id(
+        &self,
+        external_id: &str,
+    ) -> Result<VideoStatusSummary> {
+        sqlx::query_as::<_, VideoStatusSummary>(
+            r#"
+            SELECT
+                v.id AS video_id,
+                v.external_id,
+                v.url,
+                v.title,
+                v.duration_seconds,
+                s.state AS processing_state,
+                s.stage AS processing_stage,
+                s.started_at,
+                s.completed_at,
+                v.last_processed_at,
+                v.last_error_message AS video_error_message,
+                s.last_error_message AS processing_error_message,
+                COALESCE(fc.frame_candidate_count, 0) AS frame_candidate_count,
+                COALESCE(oo.ocr_observation_count, 0) AS ocr_observation_count,
+                COALESCE(dc.detected_code_count, 0) AS detected_code_count,
+                COALESCE(nn.notification_count, 0) AS notification_count
+            FROM videos v
+            LEFT JOIN video_processing_state s
+                ON s.video_id = v.id
+            LEFT JOIN (
+                SELECT video_id, COUNT(*) AS frame_candidate_count
+                FROM frame_candidates
+                GROUP BY video_id
+            ) fc
+                ON fc.video_id = v.id
+            LEFT JOIN (
+                SELECT fc.video_id, COUNT(*) AS ocr_observation_count
+                FROM ocr_observations o
+                INNER JOIN frame_candidates fc ON fc.id = o.candidate_id
+                GROUP BY fc.video_id
+            ) oo
+                ON oo.video_id = v.id
+            LEFT JOIN (
+                SELECT video_id, COUNT(*) AS detected_code_count
+                FROM detected_codes
+                GROUP BY video_id
+            ) dc
+                ON dc.video_id = v.id
+            LEFT JOIN (
+                SELECT d.video_id, COUNT(*) AS notification_count
+                FROM notifications n
+                INNER JOIN detected_codes d ON d.id = n.detected_code_id
+                GROUP BY d.video_id
+            ) nn
+                ON nn.video_id = v.id
+            WHERE v.external_id = ?
+            ORDER BY v.id DESC
+            LIMIT 1
+            "#,
+        )
+        .bind(external_id)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or_else(|| AppError::NotFound(format!("video external_id `{external_id}`")))
+    }
+
+    pub async fn list_detected_codes_for_video(
+        &self,
+        video_id: i64,
+        limit: i64,
+    ) -> Result<Vec<DetectedCodeSummary>> {
+        sqlx::query_as::<_, DetectedCodeSummary>(
+            r#"
+            SELECT
+                id,
+                normalized_code,
+                confidence_score,
+                status,
+                first_seen_ms,
+                last_seen_ms
+            FROM detected_codes
+            WHERE video_id = ?
+            ORDER BY confidence_score DESC, id DESC
+            LIMIT ?
+            "#,
+        )
+        .bind(video_id)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(AppError::from)
     }
 
     pub async fn insert_frame_candidate(
@@ -1115,9 +1325,13 @@ fn compute_backoff_seconds(base_seconds: i64, max_seconds: i64, attempt: i64) ->
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
+    use chrono::Utc;
+    use serde_json::json;
     use tempfile::tempdir;
 
-    use crate::config::DatabaseConfig;
+    use crate::{config::DatabaseConfig, domain::DiscoveredVideo};
 
     use super::SqliteStore;
 
@@ -1137,5 +1351,127 @@ mod tests {
         let store = SqliteStore::new(&database).await.unwrap();
         store.migrate().await.unwrap();
         store.ping().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn video_status_summary_tracks_counts_and_clears_old_errors() {
+        let temp = tempdir().unwrap();
+        let database = DatabaseConfig {
+            path: temp.path().join("test.sqlite"),
+        };
+        let store = SqliteStore::new(&database).await.unwrap();
+        store.migrate().await.unwrap();
+
+        let channel = store.ensure_manual_channel("Manual URL").await.unwrap();
+        let video = store
+            .upsert_video(
+                channel.id,
+                &DiscoveredVideo {
+                    external_id: "jtKZyGsWsUI".to_string(),
+                    url: "https://www.youtube.com/watch?v=jtKZyGsWsUI".to_string(),
+                    title: "jtKZyGsWsUI".to_string(),
+                    description: Some("manual URL submission".to_string()),
+                    published_at: Utc::now(),
+                    thumbnail_url: None,
+                },
+            )
+            .await
+            .unwrap()
+            .video;
+
+        store
+            .mark_video_processing_started(video.id, "worker-a", "download_ready")
+            .await
+            .unwrap();
+        store.mark_video_stage(video.id, "ocr").await.unwrap();
+        store
+            .mark_video_processing_failed_current(video.id, "ocr engine crashed")
+            .await
+            .unwrap();
+
+        let failed = store.get_video_status_summary(video.id).await.unwrap();
+        assert_eq!(failed.processing_state.as_deref(), Some("failed"));
+        assert_eq!(
+            failed.processing_error_message.as_deref(),
+            Some("ocr engine crashed")
+        );
+        assert_eq!(
+            failed.video_error_message.as_deref(),
+            Some("ocr engine crashed")
+        );
+
+        store
+            .mark_video_processing_started(video.id, "worker-b", "download_ready")
+            .await
+            .unwrap();
+
+        let candidate_id = store
+            .insert_frame_candidate(
+                video.id,
+                "baseline",
+                1000,
+                Path::new("/tmp/frame_000001.jpg"),
+                "uniform_sample",
+            )
+            .await
+            .unwrap();
+        store
+            .insert_ocr_observation(
+                candidate_id,
+                "ocrs",
+                "full",
+                "YDQCJ-67USQ-RUSFZ-O2EN9",
+                "YDQCJ-67USQ-RUSFZ-O2EN9",
+                92.0,
+                1,
+            )
+            .await
+            .unwrap();
+        store.mark_frame_ocr_completed(candidate_id).await.unwrap();
+
+        let detection_id = store
+            .upsert_detected_code(
+                video.id,
+                candidate_id,
+                "YDQCJ-67USQ-RUSFZ-O2EN9",
+                "YDQCJ-67USQ-RUSFZ-O2EN9",
+                "YDQCJ67USQRUSFZO2EN9",
+                "segmented_code_5x4",
+                "segmented_code_5x4",
+                93.0,
+                1,
+                1000,
+                1000,
+                0,
+                "confirmed",
+                json!({"source":"test"}),
+            )
+            .await
+            .unwrap();
+        store
+            .queue_notification(detection_id, "discord:test")
+            .await
+            .unwrap();
+        store
+            .mark_video_processing_completed(video.id)
+            .await
+            .unwrap();
+
+        let summary = store.get_video_status_summary(video.id).await.unwrap();
+        assert_eq!(summary.processing_state.as_deref(), Some("completed"));
+        assert_eq!(summary.processing_stage.as_deref(), Some("done"));
+        assert_eq!(summary.frame_candidate_count, 1);
+        assert_eq!(summary.ocr_observation_count, 1);
+        assert_eq!(summary.detected_code_count, 1);
+        assert_eq!(summary.notification_count, 1);
+        assert_eq!(summary.processing_error_message, None);
+        assert_eq!(summary.video_error_message, None);
+
+        let codes = store
+            .list_detected_codes_for_video(video.id, 10)
+            .await
+            .unwrap();
+        assert_eq!(codes.len(), 1);
+        assert_eq!(codes[0].normalized_code, "YDQCJ-67USQ-RUSFZ-O2EN9");
     }
 }

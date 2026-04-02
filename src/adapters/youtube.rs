@@ -91,7 +91,7 @@ impl VideoDiscoverySource for YoutubeFeedDiscovery {
     }
 }
 
-fn extract_video_id(entry_id: &str, url: &str) -> Result<String> {
+pub fn extract_video_id(entry_id: &str, url: &str) -> Result<String> {
     if let Some(stripped) = entry_id.rsplit(':').next() {
         if stripped.len() >= 8
             && stripped.chars().all(|character| {
@@ -111,6 +111,10 @@ fn extract_video_id(entry_id: &str, url: &str) -> Result<String> {
     Err(AppError::Parse(format!(
         "could not extract video id from feed entry `{entry_id}`"
     )))
+}
+
+pub fn extract_video_id_from_url(url: &str) -> Result<String> {
+    extract_video_id(url, url)
 }
 
 #[cfg(test)]

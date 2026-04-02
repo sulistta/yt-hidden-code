@@ -493,4 +493,30 @@ mod tests {
 
         assert_eq!(decisions.len(), 2);
     }
+
+    #[test]
+    fn extracts_four_segment_five_char_code() {
+        let validator = DetectionValidator::from_config(&OcrConfig::default()).unwrap();
+        let candidates = validator.baseline_candidates(
+            7,
+            12_000,
+            &[crate::domain::OcrResult {
+                engine: "ocrs".to_string(),
+                variant: "full".to_string(),
+                raw_text: "YDQCJ-67USQ-RUSFZ-O2EN9".to_string(),
+                normalized_text: "YDQCJ-67USQ-RUSFZ-O2EN9".to_string(),
+                mean_confidence: 92.0,
+                token_count: 1,
+                lines: vec![crate::domain::OcrLine {
+                    text: "YDQCJ-67USQ-RUSFZ-O2EN9".to_string(),
+                    mean_confidence: 92.0,
+                }],
+            }],
+        );
+
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].format_id, "segmented_code_5x4");
+        assert_eq!(candidates[0].normalized_code, "YDQCJ-67USQ-RUSFZ-O2EN9");
+        assert_eq!(candidates[0].dedupe_code, "YDQCJ67USQRUSFZO2EN9");
+    }
 }

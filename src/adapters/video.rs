@@ -1,13 +1,13 @@
 use std::path::{Path, PathBuf};
 
 use regex::Regex;
-use rustube::{Video, url::Url};
+use rusty_ytdl::{Video, VideoOptions, VideoQuality, VideoSearchOptions};
 use tokio::process::Command;
 
 use crate::{
     Result,
     adapters::run_command,
-    config::{IngestConfig, PipelineConfig},
+    config::{IngestConfig, PipelineConfig, ToolsConfig},
     domain::{
         ExtractedFrame, FrameExtractionPlan, FrameExtractor, PassKind, ResolvedVideoAsset,
         VideoAssetResolver, VideoRecord,
@@ -16,8 +16,12 @@ use crate::{
 };
 
 #[derive(Debug, Clone)]
-pub struct RustubeAssetResolver {
+pub struct HybridVideoAssetResolver {
     timeout_seconds: u64,
+    local_ytdlp_path: PathBuf,
+    prefer_local_ytdlp: bool,
+    ytdlp_js_runtime: Option<String>,
+    ytdlp_cookies_path: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -27,63 +31,112 @@ pub struct FfmpegFrameExtractor {
     timeout_seconds: u64,
 }
 
-impl RustubeAssetResolver {
-    pub fn new(config: &IngestConfig) -> Self {
+impl HybridVideoAssetResolver {
+    pub fn new(config: &IngestConfig, tools: &ToolsConfig) -> Self {
         Self {
             timeout_seconds: config.download_timeout_seconds,
+            local_ytdlp_path: tools.ytdlp_path.clone(),
+            prefer_local_ytdlp: tools.prefer_local_ytdlp,
+            ytdlp_js_runtime: if tools.ytdlp_js_runtime.trim().is_empty() {
+                None
+            } else {
+                Some(tools.ytdlp_js_runtime.trim().to_string())
+            },
+            ytdlp_cookies_path: tools.ytdlp_cookies().map(Path::to_path_buf),
         }
     }
 }
 
 #[async_trait::async_trait]
-impl VideoAssetResolver for RustubeAssetResolver {
+impl VideoAssetResolver for HybridVideoAssetResolver {
     async fn resolve(&self, video: &VideoRecord, workdir: &Path) -> Result<ResolvedVideoAsset> {
         tokio::fs::create_dir_all(workdir).await?;
-        let url = Url::parse(&video.url).map_err(|error| {
-            AppError::Parse(format!("invalid video URL `{}`: {error}", video.url))
-        })?;
+
+        let mut errors = Vec::new();
+        if self.prefer_local_ytdlp && self.local_ytdlp_path.exists() {
+            match self.resolve_with_local_ytdlp(video, workdir).await {
+                Ok(asset) => return Ok(asset),
+                Err(error) => errors.push(format!("local yt-dlp: {error}")),
+            }
+        }
+
+        match self.resolve_with_rusty_ytdl(video, workdir).await {
+            Ok(asset) => return Ok(asset),
+            Err(error) => errors.push(format!("rusty_ytdl: {error}")),
+        }
+
+        if !self.prefer_local_ytdlp && self.local_ytdlp_path.exists() {
+            match self.resolve_with_local_ytdlp(video, workdir).await {
+                Ok(asset) => return Ok(asset),
+                Err(error) => errors.push(format!("local yt-dlp: {error}")),
+            }
+        }
+
+        if !self.local_ytdlp_path.exists() {
+            errors.push(format!(
+                "local yt-dlp not found at {}. Run `cargo run -- tools fetch`",
+                self.local_ytdlp_path.to_string_lossy()
+            ));
+        }
+
+        Err(AppError::ExternalTool {
+            tool: "video_resolver".to_string(),
+            message: errors.join(" | "),
+            retryable: true,
+        })
+    }
+}
+
+impl HybridVideoAssetResolver {
+    async fn resolve_with_rusty_ytdl(
+        &self,
+        video: &VideoRecord,
+        workdir: &Path,
+    ) -> Result<ResolvedVideoAsset> {
+        let output_path = workdir.join("video.mp4");
+        let url = video.url.clone();
 
         let download = tokio::time::timeout(
             std::time::Duration::from_secs(self.timeout_seconds),
             async move {
-                let youtube_video =
-                    Video::from_url(&url)
-                        .await
-                        .map_err(|error| AppError::ExternalTool {
-                            tool: "rustube".to_string(),
-                            message: error.to_string(),
-                            retryable: true,
-                        })?;
-                let stream = youtube_video
-                    .best_quality()
-                    .or_else(|| {
-                        youtube_video
-                            .streams()
-                            .iter()
-                            .filter(|stream| {
-                                stream.includes_video_track && stream.includes_audio_track
-                            })
-                            .max_by_key(|stream| stream.quality_label)
-                    })
-                    .ok_or_else(|| AppError::ExternalTool {
-                        tool: "rustube".to_string(),
-                        message: "no downloadable progressive stream found".to_string(),
-                        retryable: false,
-                    })?;
+                let youtube_video = Video::new_with_options(
+                    url,
+                    VideoOptions {
+                        quality: VideoQuality::Highest,
+                        filter: VideoSearchOptions::VideoAudio,
+                        ..Default::default()
+                    },
+                )
+                .map_err(|error| AppError::ExternalTool {
+                    tool: "rusty_ytdl".to_string(),
+                    message: error.to_string(),
+                    retryable: true,
+                })?;
 
-                stream
-                    .download_to_dir(workdir)
+                youtube_video
+                    .download(&output_path)
                     .await
                     .map_err(|error| AppError::ExternalTool {
-                        tool: "rustube".to_string(),
+                        tool: "rusty_ytdl".to_string(),
                         message: error.to_string(),
                         retryable: true,
-                    })
+                    })?;
+
+                if !output_path.exists() {
+                    return Err(AppError::ExternalTool {
+                        tool: "rusty_ytdl".to_string(),
+                        message: "download finished without writing the expected output file"
+                            .to_string(),
+                        retryable: true,
+                    });
+                }
+
+                Ok(output_path)
             },
         )
         .await
         .map_err(|_| AppError::ExternalTool {
-            tool: "rustube".to_string(),
+            tool: "rusty_ytdl".to_string(),
             message: format!(
                 "timed out after {}s while downloading {}",
                 self.timeout_seconds, video.url
@@ -92,6 +145,63 @@ impl VideoAssetResolver for RustubeAssetResolver {
         })??;
 
         Ok(ResolvedVideoAsset { path: download })
+    }
+
+    async fn resolve_with_local_ytdlp(
+        &self,
+        video: &VideoRecord,
+        workdir: &Path,
+    ) -> Result<ResolvedVideoAsset> {
+        let output_template = workdir.join("video.%(ext)s");
+        let output_template = output_template.to_string_lossy().to_string();
+
+        let mut command = Command::new(&self.local_ytdlp_path);
+        command
+            .arg("--no-progress")
+            .arg("--no-part")
+            .arg("--no-playlist")
+            .arg("--merge-output-format")
+            .arg("mp4")
+            .arg("-f")
+            .arg("bestvideo+bestaudio/best")
+            .arg("-o")
+            .arg(&output_template);
+
+        if let Some(js_runtime) = &self.ytdlp_js_runtime {
+            command.arg("--js-runtimes").arg(js_runtime);
+        }
+
+        if let Some(cookies_path) = &self.ytdlp_cookies_path
+            && cookies_path.exists()
+        {
+            command.arg("--cookies").arg(cookies_path);
+        }
+
+        command.arg(&video.url);
+        run_command(
+            &mut command,
+            self.local_ytdlp_path.to_string_lossy().as_ref(),
+            self.timeout_seconds,
+            true,
+        )
+        .await?;
+
+        let mut entries = read_sorted_files(workdir).await?;
+        let asset = entries
+            .drain(..)
+            .find(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .map(|name| name.starts_with("video."))
+                    .unwrap_or(false)
+            })
+            .ok_or_else(|| AppError::ExternalTool {
+                tool: "yt-dlp".to_string(),
+                message: "yt-dlp finished without creating a downloadable asset".to_string(),
+                retryable: true,
+            })?;
+
+        Ok(ResolvedVideoAsset { path: asset })
     }
 }
 
@@ -102,6 +212,20 @@ impl FfmpegFrameExtractor {
             ffprobe_bin: config.ffprobe_bin.clone(),
             timeout_seconds: config.command_timeout_seconds,
         }
+    }
+
+    fn command_timeout_for_plan(&self, plan: &FrameExtractionPlan) -> u64 {
+        let duration_seconds = match (plan.start_seconds, plan.end_seconds) {
+            (Some(start), Some(end)) => (end - start).max(0.0),
+            (None, Some(end)) => end.max(0.0),
+            _ => 0.0,
+        };
+        let duration_minutes = (duration_seconds / 60.0).ceil() as u64;
+        let estimated = match plan.pass_kind {
+            PassKind::Baseline | PassKind::DenseWindow => 120 + (duration_minutes * 15),
+            PassKind::SceneRelevant => 180 + (duration_minutes * 30),
+        };
+        self.timeout_seconds.max(estimated)
     }
 }
 
@@ -178,8 +302,8 @@ impl FrameExtractor for FfmpegFrameExtractor {
         }
         command.arg("-q:v").arg("2").arg(output_pattern);
 
-        let output =
-            run_command(&mut command, &self.ffmpeg_bin, self.timeout_seconds, true).await?;
+        let command_timeout = self.command_timeout_for_plan(plan);
+        let output = run_command(&mut command, &self.ffmpeg_bin, command_timeout, true).await?;
         let stderr = String::from_utf8_lossy(&output.stderr).to_string();
         let files = read_sorted_files(output_dir).await?;
 
@@ -267,5 +391,23 @@ mod tests {
             scene_threshold: None,
         };
         assert_eq!(super::fallback_timestamp_ms(3, &plan), 11500);
+    }
+
+    #[test]
+    fn extends_timeout_for_long_scene_passes() {
+        let extractor = super::FfmpegFrameExtractor {
+            ffmpeg_bin: "ffmpeg".to_string(),
+            ffprobe_bin: "ffprobe".to_string(),
+            timeout_seconds: 300,
+        };
+        let plan = FrameExtractionPlan {
+            pass_kind: PassKind::SceneRelevant,
+            start_seconds: Some(0.0),
+            end_seconds: Some(1137.0),
+            fps: None,
+            scale_width: 1280,
+            scene_threshold: Some(0.08),
+        };
+        assert_eq!(extractor.command_timeout_for_plan(&plan), 750);
     }
 }
